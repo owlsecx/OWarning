@@ -1,0 +1,14 @@
+#!/usr/bin/env xdg-open
+
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=OWarning
+GenericName=Credential Dump Early Warning
+Comment=Blue-team early warning for credential dumping via file, process and ptrace correlation
+Exec=x-terminal-emulator -e bash -c "sudo /usr/bin/OWarning; echo; read -n1 -r -p 'Press any key to close...'"
+Icon=/usr/share/icons/Owl.png
+Terminal=false
+Categories=OForensics;
+Keywords=OWarning;owlsec;edr;credential;ptrace;;
+StartupNotify=true
