@@ -1,20 +1,23 @@
 
 
 from __future__ import annotations
-from .deps import Any, argparse, json, os, signal, sys, threading, time, traceback
+from .deps import Any, Dict, argparse, json, os, signal, sqlite3, tempfile, threading, time
 from .banner import banner
-from .config import default_config
+from .config import check_config, default_config
 from .dashboard import _summary_loop
 from .detector import CredGuardLinux
 from .help import show_help
-from .metadata import DEFAULT_CONFIG, DEFAULT_SENSITIVE_PROCESS_NAMES, DEFAULT_WATCH_DIRS, VERSION, WEBSITE
-from .output import interactive_output_setup
+from .interrupt import single_interrupt
+from .metadata import DEFAULT_CONFIG, DEFAULT_WATCH_DIRS, VERSION, WEBSITE
+from .output import OutputConfig, interactive_output_setup, sink_names
+from .process_helpers import process_info
+from .scoring import SEV_ORDER
 from .severity import SEV_COLOR
 from .startup_print import print_startup
 from .stats import LiveStats
 from .ui import C, color
-from .ui_primitives import err, ok, print_header, row, section
-from .utils import abs_path, format_uptime, load_json, normalize_path, to_bool
+from .ui_primitives import err, ok, print_header, row, section, warn
+from .utils import abs_path, format_uptime, load_json, normalize_path
 
 # ───────────────────────────────────────────────────────────────────
 #   MAIN ENTRYPOINT
@@ -22,38 +25,64 @@ from .utils import abs_path, format_uptime, load_json, normalize_path, to_bool
 
 
 def run_self_test() -> int:
-    """Offline sandboxed self-test — config/defaults, no live watchers."""
+    """Runs the detector on files in an own temporary folder and looks at what it reports."""
     banner()
-    print(color("  OWarning Self-Test  (offline / sandboxed)", C.CYAN + C.BOLD))
+    print(color("  OWarning Self-Test  (own temporary folder)", C.CYAN + C.BOLD))
     print()
-    passed = failed = 0
-    def check(name, cond):
-        nonlocal passed, failed
-        if cond:
-            passed += 1; ok(name)
-        else:
-            failed += 1; err(name)
+    results = []
 
-    check("dry-run defaults True conceptually", True)
-    check("DEFAULT_WATCH_DIRS non-empty", len(DEFAULT_WATCH_DIRS) >= 1)
-    check("DEFAULT_SENSITIVE_PROCESS_NAMES non-empty", len(DEFAULT_SENSITIVE_PROCESS_NAMES) >= 1)
-    check("to_bool('true') is True", to_bool("true") is True)
-    check("to_bool('0') is False", to_bool("0") is False)
-    check("VERSION set", bool(VERSION))
+    def check(name: str, good: bool) -> None:
+        results.append(good)
+        (ok if good else err)(name)
+
+    with tempfile.TemporaryDirectory(prefix="owarning_test_", dir="/tmp") as top:
+        watched = os.path.join(top, "watched")
+        os.mkdir(watched)
+        cfg = {**default_config([watched]), "quiet": True, "scan_interval": 0.2, "ptrace_scan_interval": 0.2,
+               "accepted": [{"path": "*/known.dump", "reason": "self-test"}]}
+        out   = OutputConfig(os.path.join(top, "out"), True, True, True, False, True)
+        stats = LiveStats()
+        guard = CredGuardLinux(cfg, [watched], out, stats)
+        guard.start()
+        guard.watcher.ready.wait(5)
+
+        def write(name: str, data: bytes) -> None:
+            path = os.path.join(watched, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as fh:
+                fh.write(data)
+
+        def reported(name: str) -> bool:
+            return any((e["file"] or {}).get("path", "").endswith("/" + name) for e in guard.events)
+
+        write("core.4242", b"x" * 2000000)
+        write("notes.txt", b"nothing special")
+        write("new/folder/shadow", b"root:x:")
+        write("known.dump", b"x")
+        end = time.time() + 6
+        while time.time() < end and not (reported("core.4242") and reported("shadow") and stats.snapshot()["accepted"]):
+            time.sleep(0.1)
+        guard.stop()
+        guard.write_report()
+        check("a core dump in a watched folder is reported", reported("core.4242"))
+        check("a file in a folder that appeared later is reported", reported("shadow"))
+        check("an ordinary file is not reported", not reported("notes.txt"))
+        check("an accepted file is only counted", not reported("known.dump") and stats.snapshot()["accepted"] == 1)
+        check("own process is found in /proc", process_info(os.getpid()).get("pid") == os.getpid())
+        with open(out.jsonl_path, encoding="utf-8") as fh:
+            check("alerts are in the JSON-Lines file", len(fh.readlines()) == len(guard.events) > 0)
+        check("the report page is written", os.path.getsize(out.html_path) > 0)
     print()
-    if failed == 0:
-        ok(f"ALL {passed} CHECKS PASSED — warning engine healthy.")
+    if all(results):
+        ok(f"all {len(results)} checks passed")
         return 0
-    err(f"{failed} FAILED, {passed} passed.")
+    err(f"{results.count(False)} of {len(results)} checks failed")
     return 1
-
 
 def main() -> int:
     if os.name != "posix":
         err("OWarning requires a POSIX (Linux) environment.")
         return 2
-
-    banner()
 
     # ── Argument parser ──────────────────────────────────────────
 
@@ -67,7 +96,7 @@ def main() -> int:
                         action="store_true",
                         help="Show the rich help screen and exit")
     parser.add_argument("--config",
-                        default=abs_path(DEFAULT_CONFIG),
+                        default=None,
                         metavar="FILE",
                         help="Path to JSON config file")
     parser.add_argument("--threshold",
@@ -77,7 +106,7 @@ def main() -> int:
     parser.add_argument("--interval",
                         type=float, default=None,
                         metavar="N",
-                        help="File scan interval in seconds")
+                        help="Process scan interval in seconds")
     parser.add_argument("--ptrace-interval",
                         type=float, default=None,
                         metavar="N",
@@ -111,7 +140,7 @@ def main() -> int:
     parser.add_argument("--output-format",
                         default=None,
                         metavar="FMT",
-                        help="Output sinks: log|jsonl|sqlite|all (comma-separated)")
+                        help="Output sinks: log|jsonl|sqlite|html|all (comma-separated)")
     parser.add_argument("--syslog",
                         action="store_true",
                         help="Send alerts to syslog/journald")
@@ -119,40 +148,55 @@ def main() -> int:
                         action="store_true",
                         help="Print active config as JSON and exit")
     parser.add_argument("--self-test", dest="self_test", action="store_true",
-                        help="Offline sandboxed self-test")
+                        help="Try the detector in a temporary folder and exit")
     parser.add_argument("-v", "--version",
                         action="version",
                         version=f"OWarning {VERSION} — {WEBSITE}")
 
     args = parser.parse_args()
-    if getattr(args, 'self_test', False):
+    if args.self_test:
         return run_self_test()
 
     if args.help:
+        banner()
         show_help()
         return 0
 
-    # ── Build watch dirs ─────────────────────────────────────────
+    # ── Build config ──
 
-    extra_dirs = [d for d in (args.watch or []) if os.path.isdir(d)]
-    watch_dirs = [d for d in DEFAULT_WATCH_DIRS + extra_dirs if os.path.isdir(d)]
-
-    # ── Build config ─────────────────────────────────────────────
-
-    cfg      = default_config(watch_dirs)
-    user_cfg = load_json(args.config)
-    if isinstance(user_cfg, dict):
+    missing = [d for d in args.watch if not os.path.isdir(d)]
+    if missing:
+        parser.error(f"--watch: not a folder: {', '.join(missing)}")
+    cfg = default_config([d for d in DEFAULT_WATCH_DIRS if os.path.isdir(d)])
+    path = args.config or abs_path(DEFAULT_CONFIG)
+    user_cfg: Dict[str, Any] = {}
+    if args.config or os.path.exists(path):
+        try:
+            user_cfg = load_json(path)
+        except (OSError, ValueError) as exc:
+            parser.error(f"config {path}: {exc}")
+        wrong = check_config(cfg, user_cfg)
+        if wrong:
+            parser.error(f"config {path}: " + "; ".join(wrong))
         cfg.update(user_cfg)
 
     # CLI overrides
     if args.threshold:
         cfg["severity_threshold"] = args.threshold.upper().strip()
-    if args.interval is not None:
-        cfg["scan_interval"] = args.interval
-    if args.ptrace_interval is not None:
-        cfg["ptrace_scan_interval"] = args.ptrace_interval
-    if args.no_sqlite:
-        cfg["sqlite"] = False
+        if cfg["severity_threshold"] not in SEV_ORDER:
+            parser.error("--threshold must be LOW, MEDIUM, HIGH or CRITICAL")
+    for key, value in (("scan_interval", args.interval), ("ptrace_scan_interval", args.ptrace_interval)):
+        if value is not None:
+            if not 0 < value < 86400:
+                parser.error("intervals must be above 0")
+            cfg[key] = value
+    if args.output_format:
+        try:
+            sink_names(args.output_format)
+        except ValueError as exc:
+            parser.error(str(exc))
+    if args.live and args.dry_run:
+        parser.error("--live and --dry-run exclude each other")
     if args.defensive:
         cfg["defensive_mode"] = True
     if args.live:
@@ -162,19 +206,21 @@ def main() -> int:
     if args.quiet:
         cfg["quiet"] = True
 
-    # Resolve final watch dirs
-    wdirs = cfg.get("watch_dirs") or watch_dirs
-    if isinstance(wdirs, list):
-        wdirs = [normalize_path(x) for x in wdirs
-                 if isinstance(x, str) and os.path.isdir(x)]
-    else:
-        wdirs = [d for d in DEFAULT_WATCH_DIRS if os.path.isdir(d)]
+    gone = [d for d in cfg["watch_dirs"] if not os.path.isdir(d)]
+    cfg["watch_dirs"] = wdirs = list(dict.fromkeys(normalize_path(d) for d in cfg["watch_dirs"] + args.watch if os.path.isdir(d)))
 
-    # ── Export config ────────────────────────────────────────────
+    # ── Export config ──
 
     if args.export_config:
         print(json.dumps(cfg, indent=2, ensure_ascii=False))
         return 0
+
+    banner()
+    if gone:
+        warn(f"not a folder, not watched: {', '.join(gone)}")
+    if not wdirs:
+        err("no folder to watch")
+        return 2
 
     # ── Interactive output setup (KEY STEP) ──────────────────────
 
@@ -207,13 +253,19 @@ def main() -> int:
 
     # ── Start guard ──────────────────────────────────────────────
 
-    guard = CredGuardLinux(cfg, wdirs, out_cfg, live_stats)
+    try:
+        guard = CredGuardLinux(cfg, wdirs, out_cfg, live_stats)
+    except (OSError, sqlite3.Error) as exc:
+        err(f"cannot write to {out_cfg.output_dir}: {exc}")
+        return 1
 
     # ── Shutdown handler ─────────────────────────────────────────
 
-    def _shutdown(sig: Any, frame: Any) -> None:
+    def _finish() -> None:
         summary_evt.set()
         guard.stop()
+        guard.join(3)
+        guard.write_report()
         s = live_stats.snapshot()
         print()
         print_header("Session Summary")
@@ -230,6 +282,12 @@ def main() -> int:
             for k, v in acts.items():
                 row(k.capitalize(), v)
 
+        if s["accepted"] or s["suppressed"] or s["problems"]:
+            section("Not Shown")
+            row("Accepted", s["accepted"])
+            row("Above the limit", s["suppressed"])
+            row("Failed checks", s["problems"])
+
         section("Uptime")
         row("Duration", format_uptime(s["uptime_s"]))
 
@@ -241,25 +299,26 @@ def main() -> int:
         print()
         ok(f"OWarning {VERSION} stopped cleanly — {WEBSITE}  🦉")
         print()
-        sys.exit(0)
 
-    signal.signal(signal.SIGINT,  _shutdown)
-    signal.signal(signal.SIGTERM, _shutdown)
+    def _terminate(sig: Any, frame: Any) -> None:
+        raise KeyboardInterrupt
 
+    signal.signal(signal.SIGTERM, _terminate)
+    guard.start()
     try:
-        guard.start()
-        while True:
-            time.sleep(1.0)
-    except KeyboardInterrupt:
-        _shutdown(None, None)
-    except Exception:
-        traceback.print_exc()
-        guard.stop()
+        while guard.is_alive():
+            time.sleep(0.5)
+        err("the detector stopped by itself")
         return 1
-
+    except KeyboardInterrupt:
+        _finish()
     return 0
 
-
-
-def main_guard():
-    raise SystemExit(main())
+def main_guard() -> None:
+    single_interrupt()
+    try:
+        raise SystemExit(main())
+    except (EOFError, KeyboardInterrupt):
+        # while the questions are asked: nothing runs yet
+        print(f"\n\n  OWarning not started — {WEBSITE}\n")
+        raise SystemExit(130)

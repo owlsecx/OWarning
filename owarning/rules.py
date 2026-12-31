@@ -1,7 +1,7 @@
 
 
 from __future__ import annotations
-from .deps import Any, Dict, List, Optional, Tuple, os, psutil, re
+from .deps import Any, Dict, List, Optional, os, re
 from .metadata import DEFAULT_CMDLINE_PATTERNS, DEFAULT_HASH_MAX_BYTES, DEFAULT_MIN_SIZE_BYTES, DEFAULT_PROC_INDICATORS, DEFAULT_SENSITIVE_FILES, DEFAULT_SENSITIVE_PROCESS_NAMES, DUMP_EXT_RE, DUMP_FILENAME_RE
 from .process_helpers import check_cred_env, get_open_files_by_pid
 from .utils import normalize_path, to_bool
@@ -33,7 +33,6 @@ class RuleEngine:
         self.hash_max_bytes  = int(cfg.get("hash_max_bytes", DEFAULT_HASH_MAX_BYTES))
         self.whitelist_dirs  = [normalize_path(p)
                                 for p in cfg.get("whitelist_dirs", [])]
-        self.ignore_small    = to_bool(cfg.get("ignore_small_files", True))
         self.sensitive_names = [s.lower() for s in
                                 cfg.get("sensitive_process_names",
                                          DEFAULT_SENSITIVE_PROCESS_NAMES)]
@@ -45,11 +44,8 @@ class RuleEngine:
     def is_whitelisted(self, path: str) -> bool:
         p = normalize_path(path)
         for w in self.whitelist_dirs:
-            try:
-                if p.startswith(w.rstrip("/") + "/") or p == w:
-                    return True
-            except Exception:
-                pass
+            if p.startswith(w.rstrip("/") + "/") or p == w:
+                return True
         return False
 
     def score_file(self, file_info: Dict[str, Any]) -> List[RuleHit]:
@@ -73,13 +69,10 @@ class RuleEngine:
             hits.append(RuleHit("SizeRule", 25, "Large dump-size file (≥30 MB)"))
         elif size >= self.min_size_bytes:
             hits.append(RuleHit("SizeRule", 10, "File above minimum size threshold"))
-        else:
-            if self.ignore_small:
-                hits.append(RuleHit("SmallFileFilter", -50,
-                                    "Below minimum size threshold"))
 
+        # a temporary folder is a normal place for a file that is only large
         staging = ("/tmp/", "/var/tmp/", "/dev/shm/", "/run/user/")
-        if any(normalize_path(path).startswith(d) for d in staging):
+        if normalize_path(path).startswith(staging) and any(h.rule != "SizeRule" for h in hits):
             hits.append(RuleHit("StagingDirRule", 10, "Common staging directory"))
 
         return hits
@@ -87,11 +80,13 @@ class RuleEngine:
     def score_process(self, proc_info: Dict[str, Any]) -> List[RuleHit]:
         hits: List[RuleHit] = []
         name = (proc_info.get("name") or "").lower()
-        exe  = (proc_info.get("exe")  or "").lower()
-        cmd  = (proc_info.get("cmdline") or "").lower()
+        exe  = os.path.basename(proc_info.get("exe") or "").lower()
+        cmd  = proc_info.get("cmdline") or ""
+        # the program, and the script an interpreter runs
+        names = {name, exe} | {os.path.splitext(os.path.basename(w))[0].lower() for w in cmd.split()[:2]}
 
         for ind in self.proc_indicators:
-            if ind and (ind in name or ind in exe or ind in cmd):
+            if ind in names:
                 hits.append(RuleHit("SuspiciousProcessIndicator", 20,
                                     f"Indicator: {ind}"))
                 break
@@ -99,11 +94,11 @@ class RuleEngine:
         for rx in self.cmd_patterns:
             if rx.search(cmd):
                 hits.append(RuleHit("CommandLineRule", 35,
-                                    f"Matched: {rx.pattern[:60]}"))
+                                    f"Command: {cmd}"))
                 break
 
         ppid = int(proc_info.get("ppid") or 0)
-        if ppid > 0 and proc_info.get("_parent_name"):
+        if hits and ppid > 0 and proc_info.get("_parent_name"):
             pn = str(proc_info["_parent_name"]).lower()
             if pn in ("bash", "sh", "zsh", "fish", "python", "python3",
                       "perl", "ruby", "sudo"):
@@ -121,53 +116,47 @@ class RuleEngine:
         file_path: str,
         proc_snapshot: Dict[int, Dict[str, Any]],
     ) -> Optional[Dict[str, Any]]:
-        if psutil is None:
-            return None
+        """The process that has the file open, or names it on its command line."""
         fp   = normalize_path(file_path)
-        best: Tuple[int, Optional[Dict[str, Any]]] = (0, None)
+        word = re.compile(rf"(?:^|[\s=:,'\"]){re.escape(fp)}(?:$|[\s:,'\"])")
+        named = None
         for pid, info in proc_snapshot.items():
-            try:
-                cmd = info.get("cmdline") or ""
-                if fp and fp in cmd:
-                    if best[0] < 80:
-                        best = (80, dict(info))
-                        continue
-                for op in get_open_files_by_pid(pid):
-                    if normalize_path(op) == fp:
-                        if best[0] < 70:
-                            best = (70, dict(info))
-                        break
-            except Exception:
+            if pid == os.getpid():
                 continue
-        return best[1]
+            if fp in get_open_files_by_pid(pid):
+                return dict(info)
+            if named is None and word.search(info.get("cmdline") or ""):
+                named = dict(info)
+        # "gcore -o /tmp/core 1234" writes /tmp/core.1234
+        stem = re.sub(r"\.\d+$", "", fp)
+        if named is None and stem != fp:
+            named = next((dict(i) for i in proc_snapshot.values() if re.search(rf"\s{re.escape(stem)}(?:\s|$)", i.get("cmdline") or "")), None)
+        return named
 
     def procfs_indicators_for_pid(self, pid: int) -> List[RuleHit]:
         hits: List[RuleHit] = []
         if not self.procfs_watch or pid <= 0:
             return hits
-        try:
-            opens = get_open_files_by_pid(pid)
-            for op in opens:
-                if re.search(r"^/proc/\d+/(mem|kcore)$", op):
-                    hits.append(RuleHit("ProcMemAccess", 45, f"Open: {op}"))
-                    break
-                if re.search(r"^/proc/\d+/maps$", op):
-                    hits.append(RuleHit("ProcMapsAccess", 15, f"Open: {op}"))
-                    break
-            for op in opens:
-                n = normalize_path(op)
-                if n in self.sensitive_files:
-                    hits.append(RuleHit("SensitiveFileAccess", 35, f"Open: {n}"))
-                    break
-        except Exception:
-            pass
+        opens = get_open_files_by_pid(pid)
+        for op in opens:
+            if is_memory_file(op, pid):
+                hits.append(RuleHit("ProcMemAccess", 45, f"Open: {op}"))
+                break
+            if re.fullmatch(r"/proc/\d+/maps", op) and op != f"/proc/{pid}/maps":
+                hits.append(RuleHit("ProcMapsAccess", 15, f"Open: {op}"))
+                break
+        for op in opens:
+            if normalize_path(op) in self.sensitive_files:
+                hits.append(RuleHit("SensitiveFileAccess", 35, f"Open: {op}"))
+                break
 
         # Additional: check for suspicious env vars in this process
-        try:
-            if check_cred_env(pid):
-                hits.append(RuleHit("CredentialEnvVar", 20,
-                                    "Process has credential-like env variable"))
-        except Exception:
-            pass
-
+        if check_cred_env(pid):
+            hits.append(RuleHit("CredentialEnvVar", 20,
+                                "Process has credential-like env variable"))
         return hits
+
+def is_memory_file(path: str, pid: int) -> bool:
+    """Memory of the kernel or of another process."""
+    m = re.fullmatch(r"/proc/(?:(\d+)(?:/task/\d+)?/mem|kcore)", path)
+    return bool(m) and m.group(1) != str(pid)

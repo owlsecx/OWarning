@@ -1,7 +1,7 @@
 
 
 from __future__ import annotations
-from .deps import Any, Dict, List, PSUTIL_VERSION
+from .deps import Any, Dict, List, os
 from .metadata import VERSION, WEBSITE
 from .output import OutputConfig
 from .severity import SEV_COLOR
@@ -41,11 +41,15 @@ def print_startup(cfg:        Dict[str, Any],
     row("Max events/min", str(cfg.get("max_events_per_min", 180)))
     row("Hash files",     str(cfg.get("hash_files", True)))
     row("procfs watch",   str(cfg.get("procfs_watch", True)))
-    row("psutil",         (f"v{PSUTIL_VERSION}" if PSUTIL_VERSION else "NOT INSTALLED"),
-        val_color=C.GREEN if PSUTIL_VERSION else C.ORANGE)
+    if cfg.get("accepted"):
+        row("Accepted",   f"{len(cfg['accepted'])} entries")
+    if os.geteuid() != 0:
+        warn("not root: processes of other users cannot be looked at")
+    if cfg.get("defensive_mode") and not (cfg.get("kill_on_critical") or cfg.get("quarantine_on_critical")):
+        warn("defensive mode has nothing to do: set kill_on_critical or quarantine_on_critical in the config file")
 
     if cfg.get("kill_on_critical"):
-        warn("kill_on_critical = True — processes will be terminated on CRITICAL")
+        warn("kill_on_critical = True — processes will be terminated on CRITICAL" + (" (dry-run: only noted)" if drun else ""))
     if cfg.get("quarantine_on_critical"):
         warn(f"quarantine_on_critical = True → {cfg.get('quarantine_dir')}")
 
@@ -55,6 +59,7 @@ def print_startup(cfg:        Dict[str, Any],
     row("Log file",  od["log"])
     row("JSONL",     od["jsonl"])
     row("SQLite",    od["sqlite"])
+    row("HTML page", od["html"])
     row("Syslog",    od["syslog"])
 
     print()

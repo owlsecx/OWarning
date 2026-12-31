@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 from .deps import Path, sys
+from .metadata import VERSION
 from .ui import C, color
 
 # ───────────────────────────────────────────────────────────────────
@@ -68,7 +69,7 @@ def show_help() -> None:
 
     print()
     box_top()
-    box_title("  OWarning — Help & Usage Reference", "v1.0")
+    box_title("  OWarning — Help & Usage Reference", VERSION)
     box_mid()
 
     # ── Description
@@ -89,7 +90,7 @@ def show_help() -> None:
     args_list = [
         ("--config FILE",        "Load external JSON config file"),
         ("--threshold LVL",      "LOW | MEDIUM | HIGH | CRITICAL"),
-        ("--interval N",         "File scan interval in seconds"),
+        ("--interval N",         "Process scan interval in seconds"),
         ("--ptrace-interval N",  "ptrace scan interval in seconds"),
         ("--defensive",          "Enable defensive mode"),
         ("--live",               "Disable dry-run (live actions)"),
@@ -97,11 +98,12 @@ def show_help() -> None:
         ("--no-sqlite",          "Disable SQLite logging"),
         ("--watch DIR",          "Add extra directory to watch"),
         ("--output-dir DIR",     "Choose output storage directory"),
-        ("--output-format FMT",  "log | jsonl | sqlite | all"),
+        ("--output-format FMT",  "log | jsonl | sqlite | html | all"),
         ("--syslog",             "Send alerts to syslog (journald)"),
         ("--quiet",              "Suppress terminal alert output"),
         ("--summary",            "Show live summary dashboard"),
         ("--export-config",      "Dump active config as JSON and exit"),
+        ("--self-test",          "Try the detector in a temporary folder"),
         ("-v / --version",       "Print version and exit"),
         ("-h / --help",          "Show this help screen"),
     ]
@@ -113,14 +115,15 @@ def show_help() -> None:
     box_sep()
     box_section("OUTPUT STORAGE  (--output-dir / --output-format)")
     for ln in [
-        "By default, output files are saved next to the script.",
+        "By default, output files are saved in the current folder.",
         "Use --output-dir to choose a custom location, e.g.:",
         "  --output-dir /var/log/owarning",
         "Use --output-format to select one or more sinks:",
         "  log      Plain-text alert log  (owarning_alerts.log)",
         "  jsonl    Structured JSON-Lines  (owarning_alerts.jsonl)",
         "  sqlite   SQLite database        (owarning.db)",
-        "  all      All three sinks (default)",
+        "  html     Page with all alerts, when it stops",
+        "  all      All sinks (default)",
     ]:
         box_note(ln, C.DIM + C.WHITE if ln.startswith("  ") else C.WHITE)
     box_mid()
@@ -144,14 +147,14 @@ def show_help() -> None:
     rules = [
         ("DumpFilenameRule",     "core/dump/shadow/lsass filename patterns"),
         ("DumpExtRule",          ".dmp / .core / .raw / .mem / .snapshot"),
-        ("SizeRule",             "Unusually large files (≥1 MB or ≥30 MB)"),
-        ("StagingDirRule",       "/tmp / /var/tmp / /dev/shm placement"),
+        ("SizeRule",             "Large files (≥1 MB or ≥30 MB)"),
+        ("StagingDirRule",       "/tmp, /var/tmp, /dev/shm (with another rule)"),
         ("CommandLineRule",      "gdb -p / gcore / dd if=/proc patterns"),
         ("SuspiciousProcIndc",   "Proc name matches known dumper tools"),
         ("ParentChainRule",      "Suspicious shell / interpreter parent"),
         ("SensitiveTargetProc",  "Target is sshd / login / gnome-keyring…"),
         ("FileProcessCorrel",    "File ↔ process cmdline / open_files match"),
-        ("ProcMemAccess",        "/proc/<pid>/mem or kcore opened"),
+        ("ProcMemAccess",        "memory of another process or kcore open"),
         ("ProcMapsAccess",       "/proc/<pid>/maps opened"),
         ("SensitiveFileAccess",  "/etc/shadow, /etc/passwd, /etc/sudoers"),
         ("TracerPidDetected",    "ptrace tracer found on sensitive process"),
@@ -206,9 +209,13 @@ def show_help() -> None:
     box_section("NOTES")
     for ln in [
         "• Requires root (or CAP_SYS_PTRACE) for full detection.",
-        "• psutil is optional but enables process correlation.",
-        "  Install: pip install psutil",
+        "• Watched folders include their subfolders.",
+        "• A command that runs shorter than --interval can be missed.",
         "• Config file overrides defaults; CLI args override config.",
+        "• Actions also need kill_on_critical or quarantine_on_critical",
+        "  in the config file.",
+        '• Known alerts: "accepted" in the config file, a list of',
+        '  {"path": "/tmp/x*", "process": "backup", "reason": "…"}.',
         "• All paths in config must be absolute.",
     ]:
         box_note(ln, C.DIM + C.WHITE)

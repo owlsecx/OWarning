@@ -1,7 +1,7 @@
 
 
 from __future__ import annotations
-from .deps import Any, Dict, Optional, json, os, sqlite3, threading
+from .deps import Any, Dict, Optional, contextlib, json, os, sqlite3, threading
 from .ui_primitives import err
 from .utils import safe_mkdir
 
@@ -56,13 +56,17 @@ class SQLiteStore:
         self.db_path = db_path
         self._lock   = threading.Lock()
         safe_mkdir(os.path.dirname(os.path.abspath(db_path)))
-        with sqlite3.connect(self.db_path, check_same_thread=False) as conn:
+        os.close(os.open(self.db_path, os.O_RDWR | os.O_CREAT, 0o600))
+        conn = sqlite3.connect(self.db_path)
+        try:
             conn.executescript(SCHEMA_SQL)
+        finally:
+            conn.close()
 
     def insert_event(self, ev: Dict[str, Any]) -> Optional[int]:
         with self._lock:
             try:
-                with sqlite3.connect(self.db_path, check_same_thread=False) as conn:
+                with contextlib.closing(sqlite3.connect(self.db_path)) as conn:
                     cur = conn.execute(
                         """
                         INSERT INTO events(

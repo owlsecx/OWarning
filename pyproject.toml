@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "owarning"
-version = "1.0"
+version = "2.0.0"
 description = "Credential-dumping early-warning EDR-lite for Debian-based Linux — inotify filesystem events, process scanning, ptrace / TracerPid correlation and /proc memory access monitoring, scored into LOW to CRITICAL alerts with log, JSON-Lines, SQLite and syslog output"
 readme = "README.md"
 requires-python = ">=3.8"

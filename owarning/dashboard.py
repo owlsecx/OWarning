@@ -1,7 +1,7 @@
 
 
 from __future__ import annotations
-from .deps import Any, Dict, threading, time
+from .deps import Any, Dict, threading
 from .severity import SEV_COLOR
 from .stats import LiveStats
 from .ui import C, color
@@ -16,8 +16,7 @@ def _summary_loop(stats: LiveStats,
                   cfg: Dict[str, Any]) -> None:
     interval = float(cfg.get("summary_interval", 5.0))
     while not stop_evt.is_set():
-        time.sleep(interval)
-        if stop_evt.is_set():
+        if stop_evt.wait(interval):
             break
         s      = stats.snapshot()
         up_str = format_uptime(s["uptime_s"])

@@ -8,7 +8,7 @@ from .deps import re
 # ───────────────────────────────────────────────────────────────────
 
 APP_NAME  = "OWarning"
-VERSION   = "v1.0"
+VERSION   = "2.0.0"
 DEVELOPER = "khaled.s.haddad"
 WEBSITE   = "owlsec.org"
 
@@ -37,36 +37,32 @@ DEFAULT_SENSITIVE_FILES = [
     "/etc/sudoers.d", "/root/.ssh/id_rsa", "/root/.ssh/authorized_keys",
 ]
 
+# whole words of a name: "core.1234", "shadow_copy", not "score" or "sample"
 DUMP_FILENAME_RE = re.compile(
-    r"(?i)(core(\.\d+)?|gcore|dump|mem|memory|creds?|shadow|keyring"
-    r"|secrets?|lsass|ntds|sam|security|credential|vault|passw)",
+    r"(?<![a-z])(g?core(?=$|[._-]?\d|\.dump|\.bak|\.gz|\.xz|\.zst|[._-]\S+\.\d+)|coredump|(?:mini|mem|memory|proc|lsass|heap|cred)?[._-]?dump"
+    r"|(?:mem|memory)(?=\.(?:bin|raw|img|dmp|lime))|creds?|credentials?|g?shadow|keyring|secrets?|lsass|ntds"
+    r"|(?:sam|security)(?=$|\.(?:save|hive|bak))|vault|passw(?:or)?ds?|passwd)(?![a-z])",
     re.IGNORECASE,
 )
 DUMP_EXT_RE = re.compile(
     r"(?i)\.(dmp|core|bin|raw|img|mem|snapshot|krb|ccache|keytab)$"
 )
 
+# programs made for this; what a shell, cat or python does is told by the command line
 DEFAULT_PROC_INDICATORS = [
-    "gdb", "gcore", "strace", "ltrace", "perf", "dd", "cp", "cat",
-    "python", "python3", "perl", "ruby", "bash", "sh", "zsh", "fish",
-    "busybox", "mimikatz", "pypykatz", "secretsdump", "impacket",
-    "procdump", "volatility",
+    "gdb", "gcore", "strace", "ltrace", "perf", "mimikatz", "mimipenguin",
+    "pypykatz", "secretsdump", "impacket", "procdump", "volatility", "linpmem", "avml",
 ]
 
+# the command line starts with the program, whatever folder it is in
+_P = r"^(?:sudo\s+(?:-\S+\s+)*)?(?:\S*/)?"
+
 DEFAULT_CMDLINE_PATTERNS = [
-    r"gdb\s+.*-p\s+\d+",
-    r"gcore\s+(-o\s+\S+\s+)?\d+",
-    r"dd\s+if=/proc/\d+/(mem|kcore)",
-    r"cat\s+/proc/\d+/(mem|maps)",
-    r"cp\s+/proc/\d+/(mem|maps)",
-    r"tar\s+.*(/etc/shadow|/etc/gshadow|/etc/passwd)",
-    r"scp\s+.*(/etc/shadow|/etc/gshadow)",
-    r"rsync\s+.*(/etc/shadow|/etc/gshadow)",
-    r"sudo\s+.*(gdb|gcore|dd|cat)\b",
-    r"python[23]?\s+.*pypykatz",
-    r"secretsdump",
-    r"impacket",
-    r"volatility",
-    r"procdump",
-    r"openssl\s+(enc|dgst).*(/proc/\d+|/etc/shadow)",
+    _P + r"gdb\s+(?:.*\s)?(?:-p\s*|--pid[= ])\d+",
+    _P + r"(?:bash |sh |/\S+/bash |/\S+/sh )?(?:\S*/)?gcore\s+(?:.*\s)?\d+",
+    _P + r"dd\s+.*if=/proc/(?:\d+/mem|kcore)",
+    _P + r"(?:cat|cp|xxd|hexdump|strings)\s+.*/proc/(?:\d+/mem|kcore)\b",
+    _P + r"(?:tar|scp|rsync|cp|cat|curl|nc|zip)\s+.*/etc/g?shadow\b",
+    _P + r"(?:python[\d.]*\s+)?(?:\S*/)?(?:mimikatz|pypykatz|secretsdump(?:\.py)?|impacket-\S+|procdump\w*|mimipenguin\S*|linpmem\S*|avml)\b",
+    _P + r"openssl\s+(?:enc|dgst)\s.*(?:/proc/\d+|/etc/shadow)",
 ]

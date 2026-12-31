@@ -19,27 +19,27 @@ def abs_path(name: str, base: Optional[str] = None) -> str:
     return os.path.join(b, name)
 
 def safe_mkdir(p: str) -> None:
-    os.makedirs(p, exist_ok=True)
+    os.makedirs(p, mode=0o700, exist_ok=True)
 
 def atomic_append(path: str, line: str) -> None:
-    safe_mkdir(os.path.dirname(os.path.abspath(path)))
     try:
-        with open(path, "a", encoding="utf-8") as f:
+        # alerts name secrets and where they lie: only for the owner
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8", errors="replace") as f:
             f.write(line + "\n")
     except OSError as exc:
-        err(f"atomic_append failed [{path}]: {exc}")
+        err(f"not written to {path}: {exc}")
 
-def load_json(path: str) -> Optional[dict]:
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except FileNotFoundError:
-        return None
-    except json.JSONDecodeError as exc:
-        err(f"Config JSON parse error in {path}: {exc}")
-        return None
+def load_json(path: str) -> dict:
+    """Raises OSError or ValueError with the reason."""
+    with open(path, "r", encoding="utf-8-sig") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("an object with settings is expected")
+    return data
 
 def sha256_partial(path: str, max_bytes: int) -> Optional[str]:
+    """Digest of the first max_bytes, which is the whole file if it is not larger."""
     try:
         h = hashlib.sha256()
         with open(path, "rb") as f:
@@ -83,12 +83,12 @@ def hostname() -> str:
     except Exception:
         return "unknown"
 
-def format_bytes(b: int) -> str:
+def format_bytes(b: float) -> str:
     for unit in ("B", "KB", "MB", "GB", "TB"):
         if b < 1024:
             return f"{b:.1f} {unit}"
-        b //= 1024
-    return f"{b} PB"
+        b /= 1024
+    return f"{b:.1f} PB"
 
 def format_uptime(seconds: int) -> str:
     hh, rem = divmod(seconds, 3600)

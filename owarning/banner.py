@@ -1,6 +1,7 @@
 
 
 from __future__ import annotations
+from .metadata import VERSION
 from .ui import C, color
 
 # ───────────────────────────────────────────────────────────────────
@@ -19,8 +20,8 @@ def banner() -> None:
     print(color("  ╔══════════════════════════════════════════════════════════╗", C.CYAN))
     print(color("  ║", C.CYAN) +
           color("   Credential Dumping Early Warning  ", C.BOLD + C.WHITE) +
-          color("v1.0", C.MAGENTA + C.BOLD) +
-          color("  │  owlsec.org   ", C.DIM + C.CYAN) +
+          color(VERSION, C.MAGENTA + C.BOLD) +
+          color("  │  owlsec.org  ", C.DIM + C.CYAN) +
           color("║", C.CYAN))
     print(color("  ║", C.CYAN) +
           color("   EDR-Lite · inotify · ptrace · /proc Correlation          ", C.DIM + C.WHITE) +

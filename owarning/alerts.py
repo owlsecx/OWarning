@@ -3,7 +3,7 @@
 from __future__ import annotations
 from .deps import Any, Dict
 from .severity import CONF_COLOR, SEV_COLOR, SEV_ICON
-from .ui import C, color
+from .ui import C, color, plain
 from .ui_primitives import ok, row, section, warn
 from .utils import format_bytes
 
@@ -38,27 +38,24 @@ def print_alert(ev: Dict[str, Any], quiet: bool = False) -> None:
     print(color("╠" + "═" * 62 + "╣", C.CYAN))
 
     finfo = ev.get("file") or {}
-    fpath = finfo.get("path", "—")
-    fsize = finfo.get("size", 0)
-    fsha  = (finfo.get("sha256") or "")[:16]
-
-    section("File")
-    row("Path",   fpath, val_color=sclr)
-    row("Size",   format_bytes(fsize) if isinstance(fsize, int) else str(fsize))
-    if fsha:
-        row("SHA256", fsha + "…", val_color=C.DIM + C.WHITE)
+    if finfo:
+        section("File")
+        row("Path",   plain(finfo["path"]), val_color=sclr)
+        row("Size",   format_bytes(finfo["size"]))
+        if finfo.get("sha256"):
+            part = finfo.get("sha256_of_first_bytes")
+            row("SHA256" + (f" (first {format_bytes(part)})" if part else ""), finfo["sha256"], val_color=C.DIM + C.WHITE)
 
     proc  = ev.get("process") or {}
     if proc:
         section("Process")
         row("PID",     proc.get("pid", "—"), val_color=C.CYAN)
-        row("Name",    proc.get("name", "—"), val_color=C.CYAN)
-        pcmd = (proc.get("cmdline") or "")[:60]
-        row("CmdLine", pcmd)
+        row("Name",    plain(proc.get("name", "—")), val_color=C.CYAN)
+        row("CmdLine", plain(proc.get("cmdline") or ""))
         if proc.get("user"):
             row("User", proc["user"])
         if proc.get("exe"):
-            row("Exe",  proc["exe"][:60], val_color=C.DIM + C.WHITE)
+            row("Exe",  plain(proc["exe"]), val_color=C.DIM + C.WHITE)
 
     detections = ev.get("detections") or []
     if detections:
@@ -75,23 +72,23 @@ def print_alert(ev: Dict[str, Any], quiet: bool = False) -> None:
             print("  " + color("│", C.YELLOW) + "  " +
                   color(r.ljust(30), rclr) +
                   color(sign.ljust(6), C.WHITE) +
-                  color(det[:30], C.DIM))
+                  color(plain(det), C.DIM))
 
     ptrace = ev.get("ptrace") or []
     if ptrace:
         section("ptrace Findings")
-        for pt in ptrace[:5]:
+        for pt in ptrace:
             print("  " + color("│", C.YELLOW) + "  " +
                   color(f"TracerPID={pt.get('tracer_pid')} "
-                        f"({pt.get('tracer_name','')})", C.RED + C.BOLD) +
+                        f"({plain(pt.get('tracer_name',''))})", C.RED + C.BOLD) +
                   color(f" → Target={pt.get('target_pid')} "
-                        f"({pt.get('target_name','')})", C.ORANGE))
+                        f"({plain(pt.get('target_name',''))})", C.ORANGE))
 
     actions = (ev.get("action") or {}).get("taken", [])
     if actions:
         section("Actions Taken")
         for act in actions:
-            if "dry-run" in act:
+            if "(" in act:
                 warn(act)
             else:
                 ok(act)

@@ -20,6 +20,23 @@ class LiveStats:
         self.last_pid:        Optional[int] = None
         self.start_time = time.time()
         self.actions_taken: Dict[str, int] = {"quarantine": 0, "kill": 0}
+        self.accepted   = 0
+        self.suppressed = 0
+        self.problems   = 0
+
+    def accept(self) -> None:
+        with self._lock:
+            self.accepted += 1
+
+    def suppress(self) -> int:
+        with self._lock:
+            self.suppressed += 1
+            return self.suppressed
+
+    def problem(self) -> int:
+        with self._lock:
+            self.problems += 1
+            return self.problems
 
     def record(self, severity: str,
                fpath:    Optional[str],
@@ -46,4 +63,7 @@ class LiveStats:
                 "last_pid":      self.last_pid,
                 "uptime_s":      int(time.time() - self.start_time),
                 "actions_taken": dict(self.actions_taken),
+                "accepted":      self.accepted,
+                "suppressed":    self.suppressed,
+                "problems":      self.problems,
             }

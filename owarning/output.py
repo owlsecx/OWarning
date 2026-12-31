@@ -1,7 +1,7 @@
 
 
 from __future__ import annotations
-from .deps import Any, Dict, Optional, os, sys
+from .deps import Any, Dict, List, Optional, os, sys
 from .metadata import DEFAULT_DB_NAME, DEFAULT_JSONL_NAME, DEFAULT_LOG_NAME
 from .ui import C, color
 from .utils import abs_path, safe_mkdir
@@ -16,7 +16,8 @@ class OutputConfig:
                  use_log:       bool,
                  use_jsonl:     bool,
                  use_sqlite:    bool,
-                 use_syslog:    bool) -> None:
+                 use_syslog:    bool,
+                 use_html:      bool = False) -> None:
         try:
             safe_mkdir(output_dir)
         except OSError as e:
@@ -32,6 +33,8 @@ class OutputConfig:
         self.use_jsonl  = use_jsonl
         self.use_sqlite = use_sqlite
         self.use_syslog = use_syslog
+        self.use_html   = use_html
+        self.html_path  = os.path.join(output_dir, "owarning_report.html")
         self.db_path    = os.path.join(output_dir, DEFAULT_DB_NAME)
         self.log_path   = os.path.join(output_dir, DEFAULT_LOG_NAME)
         self.jsonl_path = os.path.join(output_dir, DEFAULT_JSONL_NAME)
@@ -42,9 +45,24 @@ class OutputConfig:
             "log":        self.log_path   if self.use_log    else "(disabled)",
             "jsonl":      self.jsonl_path if self.use_jsonl  else "(disabled)",
             "sqlite":     self.db_path    if self.use_sqlite else "(disabled)",
+            "html":       self.html_path + "  (when it stops)" if self.use_html else "(disabled)",
             "syslog":     "enabled"       if self.use_syslog else "(disabled)",
         }
 
+
+SINKS = ("log", "jsonl", "sqlite", "html")
+
+def sink_names(fmt: str) -> List[str]:
+    """Sinks of "log,html" or "all"; ValueError for anything else."""
+    names = [n.strip() for n in fmt.lower().split(",") if n.strip()]
+    wrong = [n for n in names if n not in SINKS + ("all",)]
+    if wrong or not names:
+        raise ValueError(f"unknown output format: {', '.join(wrong) or '(empty)'}")
+    return list(SINKS) if "all" in names else names
+
+def _answer() -> str:
+    """What was typed; without a terminal (a service) the default."""
+    return input().strip() if sys.stdin.isatty() else ""
 
 def interactive_output_setup(cli_output_dir: Optional[str],
                               cli_output_fmt: Optional[str],
@@ -75,7 +93,7 @@ def interactive_output_setup(cli_output_dir: Optional[str],
         default_dir = abs_path("owarning_output")
         print(color("  Output directory options:", C.YELLOW + C.BOLD))
         choices = [
-            ("1", default_dir,               "Next to script (default)"),
+            ("1", default_dir,               "In the current folder (default)"),
             ("2", "/var/log/owarning",        "/var/log/owarning"),
             ("3", "/tmp/owarning",            "/tmp/owarning (ephemeral)"),
             ("4", None,                       "Enter custom path"),
@@ -86,10 +104,7 @@ def interactive_output_setup(cli_output_dir: Optional[str],
         print()
         sys.stdout.write(color("  Choice [1-4, default=1]: ", C.CYAN))
         sys.stdout.flush()
-        try:
-            choice = input().strip() or "1"
-        except (EOFError, KeyboardInterrupt):
-            choice = "1"
+        choice = _answer() or "1"
 
         if choice == "2":
             output_dir = "/var/log/owarning"
@@ -98,10 +113,7 @@ def interactive_output_setup(cli_output_dir: Optional[str],
         elif choice == "4":
             sys.stdout.write(color("  Enter path: ", C.CYAN))
             sys.stdout.flush()
-            try:
-                output_dir = input().strip() or default_dir
-            except (EOFError, KeyboardInterrupt):
-                output_dir = default_dir
+            output_dir = _answer() or default_dir
         else:
             output_dir = default_dir
 
@@ -114,30 +126,26 @@ def interactive_output_setup(cli_output_dir: Optional[str],
     else:
         print(color("  Output format / sinks:", C.YELLOW + C.BOLD))
         fmt_choices = [
-            ("1", "all",    "All sinks: log + jsonl + sqlite (recommended)"),
+            ("1", "all",    "All sinks: log + jsonl + sqlite + html (recommended)"),
             ("2", "log",    "Plain-text .log only"),
             ("3", "jsonl",  "JSON-Lines only"),
             ("4", "sqlite", "SQLite database only"),
             ("5", "log,jsonl",    "Log + JSON-Lines"),
             ("6", "log,sqlite",   "Log + SQLite"),
             ("7", "jsonl,sqlite", "JSON-Lines + SQLite"),
+            ("8", "log,html",     "Log + page with all alerts when it stops"),
         ]
         for num, code, desc in fmt_choices:
             print(f"    {color(num, C.CYAN)}  {color(code.ljust(14), C.WHITE)}"
                   f"  {color(desc, C.DIM)}")
         print()
-        sys.stdout.write(color("  Choice [1-7, default=1]: ", C.CYAN))
+        sys.stdout.write(color("  Choice [1-8, default=1]: ", C.CYAN))
         sys.stdout.flush()
-        try:
-            fchoice = input().strip() or "1"
-        except (EOFError, KeyboardInterrupt):
-            fchoice = "1"
+        fchoice = _answer() or "1"
         mapping = {str(i + 1): c for i, (_, c, _) in enumerate(fmt_choices)}
         fmt = mapping.get(fchoice, "all")
 
-    use_log    = ("log"    in fmt or fmt == "all")
-    use_jsonl  = ("jsonl"  in fmt or fmt == "all")
-    use_sqlite = ("sqlite" in fmt or fmt == "all")
+    sinks = sink_names(fmt)
 
     # ── Syslog ────────────────────────────────────────────────────
     use_syslog = cli_syslog
@@ -145,17 +153,14 @@ def interactive_output_setup(cli_output_dir: Optional[str],
         print()
         sys.stdout.write(color("  Also send alerts to syslog/journald? [y/N]: ", C.CYAN))
         sys.stdout.flush()
-        try:
-            ans = input().strip().lower()
-            use_syslog = ans in ("y", "yes")
-        except (EOFError, KeyboardInterrupt):
-            use_syslog = False
+        use_syslog = _answer().lower() in ("y", "yes")
 
     print()
     return OutputConfig(
         output_dir=output_dir,
-        use_log=use_log,
-        use_jsonl=use_jsonl,
-        use_sqlite=use_sqlite,
+        use_log="log" in sinks,
+        use_jsonl="jsonl" in sinks,
+        use_sqlite="sqlite" in sinks,
         use_syslog=use_syslog,
+        use_html="html" in sinks,
     )

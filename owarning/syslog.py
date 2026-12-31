@@ -26,7 +26,7 @@ class SyslogEmitter:
     def emit(self, ev: Dict[str, Any]) -> None:
         sev   = ev.get("severity", "LOW")
         score = ev.get("score", 0)
-        fpath = (ev.get("file") or {}).get("path", "—")
+        fpath = "".join(c if c.isprintable() else "?" for c in (ev.get("file") or {}).get("path", "—"))
         pid   = (ev.get("process") or {}).get("pid", "—")
         msg   = (f"OWarning [{sev}] score={score} "
                  f"file={fpath} pid={pid}")
